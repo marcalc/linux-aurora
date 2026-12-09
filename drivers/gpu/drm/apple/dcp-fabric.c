@@ -308,12 +308,31 @@ static bool dcp_fabric_has_block(int *cache, const char *compatible)
 	return has;
 }
 
-/* T6030 display crossbar: only even sources feed the DP IN pixel clocks. */
+/* T6030 display crossbar: only sources 0 and 2 feed the DP IN pixel clocks. */
 static bool dcp_fabric_t6030_xbar(void)
 {
 	static int cache = -1;
 
 	return dcp_fabric_has_block(&cache, "apple,t6030-display-crossbar");
+}
+
+/* T6031 display crossbar: even sources 0..6 feed the DP IN pixel clocks. */
+static bool dcp_fabric_t6031_xbar(void)
+{
+	static int cache = -1;
+	int has = READ_ONCE(cache);
+
+	if (has < 0) {
+		struct device_node *np = NULL;
+
+		if (of_machine_is_compatible("apple,t6031"))
+			np = of_find_compatible_node(NULL, NULL,
+						     "apple,t6031-display-crossbar");
+		has = !!np;
+		of_node_put(np);
+		WRITE_ONCE(cache, has);
+	}
+	return has;
 }
 
 /*
@@ -329,7 +348,8 @@ static bool dcp_fabric_t6050_xbar(void)
 
 /*
  * DP IN outputs (bits 0/1) whose tunnel pixel clock source @route cannot be:
- * T6030 even sources only, T8132 its dcpexts (2 and 4), others any.
+ * T6030 sources 0 and 2, T6031 the even sources 0..6 of its dcpext0..3,
+ * T8132 its dcpexts (2 and 4), others any.
  */
 static u8 dcp_route_tunnel_clock_blocked(const struct apple_dcp_typec_route *route)
 {
@@ -339,7 +359,9 @@ static u8 dcp_route_tunnel_clock_blocked(const struct apple_dcp_typec_route *rou
 	if (dcp_t8132_ext_hw(route->dcp))
 		return (apple_dp_tunnel_t8132_pclk(route->mux_index, 0) < 0 ? BIT(0) : 0) |
 		       (apple_dp_tunnel_t8132_pclk(route->mux_index, 1) < 0 ? BIT(1) : 0);
-	return dcp_fabric_tunnel_clock_blocked(dcp_fabric_t6030_xbar(),
+	return dcp_fabric_tunnel_clock_blocked(dcp_fabric_t6031_xbar() ? DCP_FABRIC_PCLK_T6031 :
+					       dcp_fabric_t6030_xbar() ? DCP_FABRIC_PCLK_T6030 :
+					       DCP_FABRIC_PCLK_ANY,
 					       route->mux_index);
 }
 
@@ -629,11 +651,13 @@ static int dcp_route_clock_rate(struct apple_dcp_typec_route *route,
 		return ret;
 	}
 
-	/* A T8132 dcpext names its source (2 or 4), as T6030 does. */
-	if (dcp_fabric_t6030_xbar() || t8132) {
+	/* A T8132 dcpext names its source (2 or 4), as T6030 and T6031 do. */
+	if (dcp_fabric_t6030_xbar() || dcp_fabric_t6031_xbar() || t8132) {
 		typeof(apple_atc_dp_tunnel_rate_source) *fn;
 
 		if (t8132 ? apple_dp_tunnel_t8132_pclk(route->mux_index, dpin) < 0 :
+		    dcp_fabric_t6031_xbar() ?
+			    dcp_fabric_t6031_pclk(route->mux_index, dpin) < 0 :
 			    dcp_fabric_t6030_pclk(route->mux_index, dpin) < 0)
 			return -EOPNOTSUPP;
 		fn = symbol_get(apple_atc_dp_tunnel_rate_source);
@@ -3800,10 +3824,13 @@ int dcp_tunnel_set_rate(struct apple_dcp *dcp, struct phy *phy, u32 unit,
 		}
 		return ret;
 	}
-	if (dcp_fabric_t6030_xbar() &&
+	bool t6031_xbar = dcp_fabric_t6031_xbar();
+
+	if ((dcp_fabric_t6030_xbar() || t6031_xbar) &&
 	    (unit || dcp->dptx_dfp_port != 1 + route->tunnel_dpin ||
-	     apple_dp_tunnel_t6030_pclk(route->mux_index,
-				      route->tunnel_dpin) < 0))
+	     (t6031_xbar ?
+	      apple_dp_tunnel_t6031_pclk(route->mux_index, route->tunnel_dpin) :
+	      apple_dp_tunnel_t6030_pclk(route->mux_index, route->tunnel_dpin)) < 0))
 		return -EOPNOTSUPP;
 	if (unit) {
 		/* Each DP IN owns a reference, including on a shared clock. */
