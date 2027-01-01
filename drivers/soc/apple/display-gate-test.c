@@ -420,6 +420,7 @@ static int __init gt_init(struct kunit *test, const struct gt_soc *s)
 	gate_pmp_ovcs = 0;
 	gate_pmp_reused = false;
 	gate_t8122_dcpext_cs = NULL;
+	gate_t8122_extra_ncs = 0;
 	if (gt_live_soc)
 		kunit_skip(test, "the booted device tree has its own /soc");
 	return 0;
@@ -444,7 +445,14 @@ static void __init gt_exit(struct kunit *test)
 {
 	struct gate_test *t = test->priv;
 
-	/* The T8122 dcpext's changes build on the display's: reverted first. */
+	/* The T8122/T6031 dcpexts' changes build on the display's: reverted first. */
+	while (gate_t8122_extra_ncs) {
+		struct of_changeset *cs = gate_t8122_extra_cs[--gate_t8122_extra_ncs];
+
+		of_changeset_revert(cs);
+		gate_cs_free(cs);
+		gate_t8122_extra_cs[gate_t8122_extra_ncs] = NULL;
+	}
 	if (gate_t8122_dcpext_cs) {
 		of_changeset_revert(gate_t8122_dcpext_cs);
 		gate_cs_free(gate_t8122_dcpext_cs);
